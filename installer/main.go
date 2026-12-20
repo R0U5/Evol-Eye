@@ -22,13 +22,16 @@ import (
 import webview "github.com/webview/webview_go"
 
 // The embedded production bundle (refreshed from dist/ by installer/build.mjs).
+//
 //go:embed app/*
 var app embed.FS
 
 const (
-	AppName    = "EVOL Eye"
-	AppVersion = "0.1.0"
+	AppName = "EVOL Eye"
 )
+
+// AppVersion is injected by installer/build.mjs from package.json.
+var AppVersion = "0.1.1"
 
 type EvolEyeInfo struct {
 	App      string

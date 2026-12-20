@@ -10,10 +10,9 @@
 //   npm run installer:exe -- --require-selftest
 //   npm run installer:exe -- --go /path/to/go --zig /path/to/zig --out dist-installer
 //
-// The selftest stage needs the Go module under installer/selftest/. When that
-// directory holds no .go file the stage is skipped with a warning (the exe
-// build still runs); pass --require-selftest to make the absence a hard error
-// instead.
+// The selftest stage needs the Go module under installer/selftest/. The
+// build refuses to ship without it; pass --exe-only for a deliberate
+// non-selftest build (CI should not do that).
 //
 // Environment overrides: GO, GOOS, GOARCH, ZIG.
 //
@@ -30,8 +29,9 @@ import { execFile } from 'node:child_process';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.dirname(here);
+const pkg = JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8'));
 const distDir = path.join(repo, 'dist');
-const outDir = path.resolve(path.join(repo, 'dist-installer'));
+let outDir = path.resolve(path.join(repo, 'dist-installer'));
 
 const EXE_NAME = 'Evol-Eye-Installer.exe';
 const SELFTEST_NAME = process.platform === 'win32'
@@ -125,17 +125,22 @@ function stageAppBundle() {
 }
 
 async function buildSelftest(bin) {
-  await exec(CLIENT.GO, ['build', '-mod=vendor', '-buildvcs=false', '-o', bin, '.'], {
+  // Run the selftest on the host OS; the Windows binary is a separate
+  // cross-build below. Without this, GOOS=windows would produce a PE and
+  // the Linux runner would fail with ENOENT before the smoke test.
+  const env = { ...process.env, GOOS: hostGoOS() };
+  await exec(CLIENT.GO, ['build', '-buildvcs=false', '-o', bin, '.'], {
     cwd: path.join(here, 'selftest'),
+    env,
   });
   // Headless verification: starts the loopback server, probes the embedded
   // bundle over HTTP, prints a report and exits 0 on success / 1 on failure.
-  await exec(bin, [], { cwd: outDir });
+  await exec(bin, [], { cwd: path.dirname(bin) });
 }
 
 async function buildSelftestWin(bin) {
   const env = { ...process.env, GOOS, GOARCH };
-  await exec(CLIENT.GO, ['build', '-mod=vendor', '-buildvcs=false', '-o', bin, '.'], {
+  await exec(CLIENT.GO, ['build', '-buildvcs=false', '-o', bin, '.'], {
     cwd: path.join(here, 'selftest'),
     env,
   });
@@ -153,8 +158,8 @@ async function buildExe(exe) {
   // -ldflags value: a second -ldflags would clobber the first (Go
   // last-wins), dropping the GUI subsystem flag.
   ldflags.push('-s', '-w');
+  ldflags.push('-X main.AppVersion=' + pkg.version);
   args.push('-ldflags=' + ldflags.join(' '));
-  args.push('-trimpath');
   args.push('-o', exe, '.');
   await exec(CLIENT.GO, args, { cwd: here, env: buildEnv() });
 }
@@ -184,6 +189,7 @@ async function writeSums(files) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
+  outDir = opts.out;
   fs.mkdirSync(opts.out, { recursive: true });
   let doSelftest = opts.selftestOnly || (!opts.exeOnly && !opts.selftestOnly);
   const doExe = opts.exeOnly || (!opts.exeOnly && !opts.selftestOnly);
@@ -192,15 +198,10 @@ async function main() {
     await verifyGo();
     console.log(`evol-eye installer: go ${GOOS}/${GOARCH}, out=${opts.out}`);
 
-    // The selftest stage compiles installer/selftest. When that Go module is
-    // absent, fail only if explicitly required; otherwise warn and keep going
-    // so the exe build (which does not need it) still succeeds.
+    // The selftest stage compiles installer/selftest. It is a hard gate:
+    // a build that ships without the selftest is not accepted.
     if (doSelftest && !hasSelftestModule()) {
-      if (opts.requireSelftest) {
-        throw new Error('installer/selftest has no Go module — cannot run the selftest stage');
-      }
-      console.warn('evol-eye installer: WARNING — installer/selftest has no .go files; skipping the selftest stage.');
-      doSelftest = false;
+      throw new Error('installer/selftest has no Go module — cannot run the selftest stage');
     }
 
     if (doSelftest) {
