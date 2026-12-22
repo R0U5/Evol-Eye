@@ -146,6 +146,13 @@ export const DATA_CREDITS = [
       '(public domain; audio delivered directly by each broadcaster)',
   },
   {
+    key: 'scanner-registry',
+    html:
+      'Curated public-safety audio registry: ' +
+      '<a href="https://github.com/R0U5/Evol-Eye/tree/main/src/data/local_data/scanner_registry" target="_blank" rel="noopener">scanner_registry.json / SOURCE.md</a> ' +
+      '(per-entry licenses &amp; attribution; audio delivered directly by each broadcaster)',
+  },
+  {
     key: 'reearth-terrain',
     html:
       'Terrain (keyless globe stacks): ' +

@@ -12,6 +12,13 @@ import * as Cesium from 'cesium';
 import { cachedGroundFloor, warmGroundFloor } from './groundFloor.js';
 import { normalizeRadioCountryInput } from './radioCountry.js';
 import { normalizeRadioFilter } from './layerState.js';
+import {
+  bundledScannerStations,
+  CURATED_RADIO_METADATA_TRUST,
+  publicSafetyStations,
+  SCANNER_REGISTRY_SOURCE_ID,
+  suppressedDirectoryIds,
+} from './scannerRegistry.js';
 import { horizonOccluder } from './iconOrientation.js';
 import {
   isOwnedByOtherLayer,
@@ -266,7 +273,8 @@ function isSafeRadioHttpsUrl(value) {
   }
 }
 
-function isValidRadioDirectoryStation(station) {
+/** Validate a Radio Browser directory station (UUID + untrusted-community trust). */
+export function isValidRadioDirectoryStation(station) {
   const cleanText = (value, maxLength, { allowEmpty = true } = {}) => (
     typeof value === 'string'
     && value.length <= maxLength
@@ -302,8 +310,58 @@ function isValidRadioDirectoryStation(station) {
   );
 }
 
+/** Validate a bundled curated-registry station (distinct from Radio Browser UUIDs). */
+export function isValidCuratedRegistryStation(station) {
+  const cleanText = (value, maxLength, { allowEmpty = true } = {}) => (
+    typeof value === 'string'
+    && value.length <= maxLength
+    && (allowEmpty || value.trim().length > 0)
+    && !/[\u0000-\u001f\u007f]/.test(value)
+    && value === value.trim()
+    && !/\s{2,}/.test(value)
+  );
+  const textArray = (value, limit, itemMaxLength) => (
+    Array.isArray(value)
+    && value.length <= limit
+    && value.every((item) => cleanText(item, itemMaxLength, { allowEmpty: false }))
+  );
+  return Boolean(
+    station
+    && !RADIO_UUID_RE.test(String(station.id || ''))
+    && /^[a-z0-9][a-z0-9._:-]{2,127}$/i.test(String(station.id || ''))
+    && cleanText(station.name, 140, { allowEmpty: false })
+    && Number.isFinite(station.lat) && station.lat >= -90 && station.lat <= 90
+    && Number.isFinite(station.lon) && station.lon >= -180 && station.lon <= 180
+    && isSafeRadioHttpsUrl(station.streamUrl)
+    && (station.homepage === null || isSafeRadioHttpsUrl(station.homepage))
+    && textArray(station.tags, 24, 80)
+    && textArray(station.languages, 8, 40)
+    && cleanText(station.state, 80)
+    && cleanText(station.country, 80)
+    && cleanText(station.countryCode, 2, { allowEmpty: false })
+    && normalizeRadioCountryInput(station.countryCode).valid
+    && station.metadataTrust === CURATED_RADIO_METADATA_TRUST
+    && station.sourceId === SCANNER_REGISTRY_SOURCE_ID
+    && cleanText(station.codec, 16)
+    && /^(?:MP3|AAC(?:\+|-LC|-HE)?|HE-AAC)$/i.test(station.codec)
+    && station.bitrate === null
+    && ['police', 'fire', 'ems'].includes(station.kind)
+    && cleanText(station.agency, 140, { allowEmpty: false })
+    && cleanText(station.city, 80, { allowEmpty: false })
+    && cleanText(station.attribution, 200, { allowEmpty: false })
+    && ['public', 'cc-by', 'attribution-required', 'other'].includes(station.license)
+    && /^\d{4}-\d{2}-\d{2}$/.test(String(station.verifiedAt || ''))
+    && ['official-stream', 'broadcastify', 'other'].includes(station.sourceType)
+  );
+}
+
+/** Validate either a Radio Browser directory station or a bundled curated station. */
+export function isValidRadioStation(station) {
+  return isValidRadioDirectoryStation(station) || isValidCuratedRegistryStation(station);
+}
+
 function freezeRadioStation(station) {
-  return Object.freeze({
+  const frozen = {
     id: station.id,
     name: station.name,
     lat: station.lat,
@@ -318,7 +376,20 @@ function freezeRadioStation(station) {
     metadataTrust: station.metadataTrust,
     codec: station.codec,
     bitrate: station.bitrate,
-  });
+  };
+  if (station.metadataTrust === CURATED_RADIO_METADATA_TRUST) {
+    Object.assign(frozen, {
+      sourceId: station.sourceId,
+      sourceType: station.sourceType,
+      kind: station.kind,
+      agency: station.agency,
+      city: station.city,
+      attribution: station.attribution,
+      license: station.license,
+      verifiedAt: station.verifiedAt,
+    });
+  }
+  return Object.freeze(frozen);
 }
 
 function createAcceptedCatalogSnapshot(instance, generation, updatedAt, stations) {
@@ -835,6 +906,19 @@ export function filterRadioStations(stations, categoryId = 'all') {
     .filter((station) => stationMatchesRadioCategory(station, categoryId));
 }
 
+/**
+ * Derived Public Safety view: directory stations matching the existing
+ * public-safety tag matchers plus bundled curated registry stations, deduped
+ * with registry-wins precedence.
+ */
+export function publicSafetyStationsFromCatalog(catalog = []) {
+  return publicSafetyStations(
+    catalog,
+    bundledScannerStations(),
+    (station) => stationMatchesRadioCategory(station, 'public-safety'),
+  );
+}
+
 /** Return whether Radio Browser metadata identifies a station as English-language. */
 export function isEnglishRadioStation(station) {
   const languages = Array.isArray(station?.languages) ? station.languages : [];
@@ -1142,7 +1226,11 @@ function selectedPresentationStation() {
 }
 
 function visibleStations() {
-  return filterRadioStations(_stations, _filter);
+  // The Public Safety category is a derived view: Radio Browser public-safety
+  // tag matches PLUS bundled curated registry entries, deduped (registry wins).
+  return _filter === 'public-safety'
+    ? publicSafetyStationsFromCatalog(_stations)
+    : filterRadioStations(_stations, _filter);
 }
 
 function viewportRadioAnchor() {
@@ -1405,7 +1493,7 @@ export function beginRadioTuning() {
   if (!Number.isSafeInteger(snapshot.generation) || !snapshot.stations.length) return false;
   _tuningResolutionSnapshot = snapshot;
   _tuningStationById = new Map(
-    _tuningResolutionSnapshot.stations.map((station) => [station.id, station]),
+    visibleStations().map((station) => [station.id, station]),
   );
   _tuningUnavailableStationId = null;
   _tuningActive = true;
@@ -1760,6 +1848,9 @@ function tryRadioFallback(
 }
 
 function recordDirectoryClick(id) {
+  // Curated registry stations are not Radio Browser directory entries; never
+  // send their ids to the directory click-count endpoint.
+  if (!RADIO_UUID_RE.test(String(id || ''))) return;
   fetch(`/api/radio/click/${encodeURIComponent(id)}`, { method: 'POST' }).catch(() => {});
 }
 
@@ -2334,7 +2425,10 @@ export function selectRequestedRadioStation(criteria = {}, { autoplay = true, or
     ? requestedCategory
     : 'all';
   setRadioFilter(categoryId);
-  const ranked = rankRadioStationsForRequest(_stations, {
+  const catalog = categoryId === 'public-safety'
+    ? publicSafetyStationsFromCatalog(_stations)
+    : _stations;
+  const ranked = rankRadioStationsForRequest(catalog, {
     ...criteria,
     categoryId,
     anchor: criteria.anchor || viewportRadioAnchor(),
@@ -2355,10 +2449,10 @@ function updateRenderVisibility({ force = true } = {}) {
     : null;
   _horizonScanCount += 1;
   const occluder = horizonOccluder(_viewer.camera);
+  const visibleIds = new Set(visibleStations().map((station) => station.id));
   let visibilityChanged = false;
   for (const [id, record] of _renderById) {
-    const matches = stationMatchesRadioCategory(record.station, _filter);
-    const visible = matches && occluder.isPointVisible(record.position);
+    const visible = visibleIds.has(id) && occluder.isPointVisible(record.position);
     if (record.entity.show !== visible) visibilityChanged = true;
     record.entity.show = visible;
   }
@@ -2412,15 +2506,28 @@ export function retainRadioClusterIdentitiesForStations(previous, stations) {
 }
 
 function reconcileStations(stations) {
+  const curated = bundledScannerStations();
+  const suppressed = suppressedDirectoryIds(stations, curated);
+  const directory = Object.freeze((Array.isArray(stations) ? stations : []).filter(
+    (station) => !suppressed.has(station.id),
+  ));
+  const catalog = Object.freeze([...directory, ...curated]);
+  const publicSafetyCount = publicSafetyStations(
+    directory,
+    curated,
+    (station) => stationMatchesRadioCategory(station, 'public-safety'),
+  ).length;
   if (!_tuningActive) _cancelledTuningPresentationStation = null;
   _clusterOverlayIdentities = retainRadioClusterIdentitiesForStations(
     _clusterOverlayIdentities,
-    stations,
+    catalog,
   );
-  _stations = Object.freeze([...stations]);
-  _stationById = new Map(stations.map((station) => [station.id, station]));
-  _categories = Object.freeze(buildRadioCategories(stations).map((category) => Object.freeze(category)));
-  if (_filter === DEFAULT_RADIO_FILTER && !filterRadioStations(stations, DEFAULT_RADIO_FILTER).length) {
+  _stations = directory;
+  _stationById = new Map(catalog.map((station) => [station.id, station]));
+  _categories = Object.freeze(buildRadioCategories(directory).map((category) => Object.freeze(
+    category.id === 'public-safety' ? { ...category, count: publicSafetyCount } : category,
+  )));
+  if (_filter === DEFAULT_RADIO_FILTER && !filterRadioStations(directory, DEFAULT_RADIO_FILTER).length) {
     _filter = 'all';
   }
   if (_selectedId && !_stationById.has(_selectedId)) {
@@ -2430,7 +2537,7 @@ function reconcileStations(stations) {
 
   if (_dataSource) _dataSource.entities.removeAll();
   _renderById.clear();
-  for (const station of stations) {
+  for (const station of catalog) {
     const position = markerPosition(station);
     const markerColor = radioCategoryColor(radioStationCategoryId(station));
     const entity = _dataSource.entities.add({
@@ -2465,23 +2572,24 @@ function installClusterStyling() {
   clustering.clusterLabels = false;
   clustering.clusterBillboards = false;
   _removeClusterListener = clustering.clusterEvent.addEventListener((clusteredEntities, cluster) => {
-    const clusteredStations = [];
-    for (const entity of clusteredEntities) {
+    const visibleEntities = clusteredEntities.filter((entity) => {
       const stationId = String(entity.id || '').slice(RADIO_PREFIX.length);
-      const station = _renderById.get(stationId)?.station;
-      if (station) clusteredStations.push(station);
-    }
+      return _renderById.get(stationId)?.entity.show !== false;
+    });
+    const clusteredStations = visibleEntities.map((entity) => (
+      _renderById.get(String(entity.id || '').slice(RADIO_PREFIX.length))?.station
+    )).filter(Boolean);
     const clusterCategory = radioClusterCategoryId(clusteredStations, _filter);
     const clusterColor = Cesium.Color.fromCssColorString(radioCategoryColor(clusterCategory));
     // Cesium assigns the entity-id array only to the generated cluster label.
     // Mirror it to the visible point so clicking either part of the callout
     // resolves the first station and remains a direct playback gesture.
-    cluster.point.id = clusteredEntities;
-    cluster.billboard.id = clusteredEntities;
+    cluster.point.id = visibleEntities;
+    cluster.billboard.id = visibleEntities;
     cluster.label.show = false;
     cluster.label.text = '';
     cluster.point.show = true;
-    cluster.point.pixelSize = Math.min(26, 12 + Math.log2(clusteredEntities.length) * 1.6);
+    cluster.point.pixelSize = Math.min(26, 12 + Math.log2(Math.max(1, visibleEntities.length)) * 1.6);
     cluster.point.color = clusterColor.withAlpha(0.9);
     cluster.point.outlineColor = Cesium.Color.BLACK;
     cluster.point.outlineWidth = 2;

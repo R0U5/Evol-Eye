@@ -16,6 +16,10 @@ remain subject to their own licenses and terms. Notably:
     Open Database License (ODbL) 1.0 — attribution + share-alike on the data.
   - NASA FIRMS active-fire snapshot: CC0 / U.S. public domain (citation
     requested).
+  - Curated public-safety audio registry (src/data/local_data/
+    scanner_registry/): per-entry `attribution-required` or `public` licenses
+    (NOT MIT). Exact source URLs, verification evidence, and attribution are
+    recorded in its SOURCE.md; audio is played directly from each broadcaster.
 
 Live sources (Google Maps, OpenSky, adsb.lol, AISStream, CelesTrak, USGS,
 OSM Overpass, City of Austin, GBFS) are fetched at runtime under each
