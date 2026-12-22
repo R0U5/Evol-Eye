@@ -2295,6 +2295,7 @@ export class StyleManager {
     this._radioStationName = document.getElementById('radio-station-name');
     this._radioStationMeta = document.getElementById('radio-station-meta');
     this._radioStationTags = document.getElementById('radio-station-tags');
+    this._radioStationAttribution = document.getElementById('radio-station-attribution');
     this._radioTuner = document.getElementById('radio-tuner');
     this._radioTunerSlider = document.getElementById('radio-tuner-slider');
     this._radioTunerNeedle = document.getElementById('radio-tuner-needle');
@@ -6164,6 +6165,12 @@ export class StyleManager {
     if (this._radioStationTags) {
       const tags = Array.isArray(selected?.tags) ? selected.tags.slice(0, 8) : [];
       this._radioStationTags.textContent = tags.length ? `TAGS · ${tags.join(' · ')}` : '';
+    }
+    if (this._radioStationAttribution) {
+      const attribution = selected?.metadataTrust === 'curated-registry' && selected?.attribution
+        ? `CREDIT · ${selected.attribution}${selected.verifiedAt ? ` · verified ${selected.verifiedAt}` : ''}`
+        : '';
+      this._radioStationAttribution.textContent = attribution;
     }
     if (this._radioStationHomepage) {
       const homepage = selected?.homepage || '';
